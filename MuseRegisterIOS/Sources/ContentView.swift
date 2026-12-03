@@ -96,7 +96,7 @@ final class AppModel: ObservableObject {
                 self.result = res
                 self.running = false
             } catch {
-                let message = error.localizedDescription
+                let message = String(describing: error)
                 self.errorMessage = message
                 self.appendLog("失败: \(message)")
                 self.running = false
