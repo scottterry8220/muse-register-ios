@@ -310,8 +310,9 @@ final class MuseClient {
         await funnel.birthdayStart()
         try await Task.sleep(nanoseconds: 3_000_000_000)
         await funnel.birthdayNext()
+        let aid: String
         do {
-            let aid = try await registerCompletion(dob: dob, first: first, last: last, tos: confirmTos, emit: emit)
+            aid = try await registerCompletion(dob: dob, first: first, last: last, tos: confirmTos, emit: emit)
             emit("    account_id = \(aid)")
         } catch {
             emit("    完成注册失败详情: \(String(describing: error))")
