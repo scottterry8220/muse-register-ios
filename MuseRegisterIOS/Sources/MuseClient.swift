@@ -23,6 +23,8 @@ struct RegisterConfig {
     var firstName: String
     var lastName: String
     var dateOfBirth: String
+    var region: String
+    var autoRetry: Int
 }
 
 struct RegisterResult {
@@ -35,39 +37,41 @@ struct RegisterResult {
     var redeem: String
     var myCode: String
     var sessionLength: Int
+    var rounds: Int
     var logs: [String]
 }
 
 final class MuseClient {
     private let base = "https://muse.ai"
     private let client: HTTPClient
+    private let region: String
     private var csrf: String?
     private var tosVersion: String
     private var accountID: String?
 
-    private let hJSON: [String: String] = [
-        "accept": "*/*",
-        "content-type": "application/json",
-        "origin": "https://muse.ai",
-        "referer": "https://muse.ai/",
-        "sec-fetch-site": "same-origin",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-dest": "empty",
-        "accept-language": "ja"
-    ]
-    private let hHTML: [String: String] = [
-        "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "sec-fetch-site": "none",
-        "sec-fetch-mode": "navigate",
-        "sec-fetch-dest": "document",
-        "accept-language": "ja"
-    ]
-    private let disclosureJA = "次に進むことで、Muse利用規約およびMetaのAI利用規約に同意するものとします。これには利用者の権利と責任に関する重要な情報が含まれています。プライバシーに関するMuseのアプローチについて詳しくはMuseプライバシーポリシーをご覧ください。"
+    private var lang: String { region == "Japan" ? "ja" : "en" }
 
-    init(proxy: String) {
+    private var hJSON: [String: String] {
+        ["accept": "*/*", "content-type": "application/json",
+         "origin": base, "referer": base + "/",
+         "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors",
+         "sec-fetch-dest": "empty", "accept-language": lang]
+    }
+    private var hHTML: [String: String] {
+        ["accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+         "sec-fetch-site": "none", "sec-fetch-mode": "navigate",
+         "sec-fetch-dest": "document", "accept-language": lang]
+    }
+    private let disclosureJA = "次に進むことで、Muse利用規約およびMetaのAI利用規約に同意するものとします。これには利用者の権利と責任に関する重要な情報が含まれています。プライバシーに関するMuseのアプローチについて詳しくはMuseプライバシーポリシーをご覧ください。"
+    private let disclosureEN = "By continuing, you agree to the Muse Terms of Service and Meta AI Terms, including important information about your rights and responsibilities. See the Muse Privacy Policy for more about how Muse handles your privacy."
+
+    init(proxy: String, region: String = "Japan") {
+        self.region = region
         self.client = HTTPClient(proxy: proxy, timeout: 30)
         self.tosVersion = "ntm_create_account:default_v1_meta_account_v3+docs_v2"
     }
+
+    private var disclosure: String { region == "Japan" ? disclosureJA : disclosureEN }
 
     private func authHeaders() -> [String: String] {
         var h = hJSON
@@ -145,7 +149,7 @@ final class MuseClient {
             "entry_point": "web_onboarding_flow",
             "nux_type": "ROW",
             "disclosure_version": "HATCH_ROW_v0",
-            "disclosure_text": disclosureJA
+            "disclosure_text": disclosure
         ])
     }
 
@@ -188,19 +192,46 @@ final class MuseClient {
 
     func sessionLength() -> Int { client.cookie("hatch_sess")?.count ?? 0 }
 
+    /// 教程自动化主入口：按教程「报错就换邮箱重来」的逻辑自动重试。
+    /// 每一轮都是全新的会话（新 csrf / 新 cookie），第 2 轮起强制新建邮箱。
     func run(config: RegisterConfig, log: @escaping (String) -> Void) async throws -> RegisterResult {
         var lines: [String] = []
         func emit(_ s: String) { lines.append(s); log(s) }
 
-        emit("[0] 节点 = \(config.proxy.isEmpty ? "直连" : config.proxy)")
+        let attempts = max(1, config.autoRetry)
+        var lastError: Error?
+
+        for attempt in 1...attempts {
+            emit("[轮次 \(attempt)/\(attempts)] 出口地区 = \(config.region)")
+            let fresh = MuseClient(proxy: config.proxy, region: config.region)
+            do {
+                let res = try await fresh.runOnce(config: config, attempt: attempt, emit: emit)
+                return res
+            } catch {
+                lastError = error
+                emit("    本轮失败: \(error.localizedDescription)")
+                if attempt < attempts {
+                    emit("    按教程：换邮箱 + 新会话重试")
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+        }
+        throw lastError ?? RegisterError.message("重试耗尽")
+    }
+
+    /// 单轮完整流程。attempt > 1 时忽略「复用邮箱 ID」，强制新建邮箱。
+    private func runOnce(config: RegisterConfig, attempt: Int,
+                         emit: @escaping (String) -> Void) async throws -> RegisterResult {
+        emit("[0] 节点 = \(config.proxy.isEmpty ? "直连" : config.proxy)  地区 = \(region)")
         let tm = TempMail(apiKey: config.apiKey)
         let since = Int64(Date().timeIntervalSince1970 * 1000)
 
         emit("[1] 创建/复用临时邮箱")
         let email: String
         let mailboxID: String
-        if !config.reuseMailboxID.isEmpty {
-            mailboxID = config.reuseMailboxID
+        let reuse = attempt == 1 ? config.reuseMailboxID : ""
+        if !reuse.isEmpty {
+            mailboxID = reuse
             var resolved = (await tm.findEmail(byID: mailboxID)) ?? ""
             if resolved.isEmpty {
                 let list = (try? await tm.messages(mailboxID)) ?? []
@@ -293,6 +324,6 @@ final class MuseClient {
         return RegisterResult(accountID: aid, email: email, otp: otp, tosVersion: tosVersion,
                               inviteStatus: live ? "200 活号" : "401/403 无权限",
                               vmID: vm, redeem: redeemText, myCode: myCode,
-                              sessionLength: sessLen, logs: lines)
+                              sessionLength: sessLen, rounds: attempt, logs: [])
     }
 }
