@@ -90,7 +90,7 @@ final class MuseClient {
     }
 
     func openHome() async throws {
-        let r = try await client.get(base + "/", headers: hHTML)
+        let r = try await client.getOnce(base + "/", headers: hHTML, timeout: 6)
         guard [200, 301, 302, 303, 307, 308].contains(r.status) else {
             throw RegisterError.step("open_home", r.status, r.text)
         }
@@ -247,8 +247,11 @@ final class MuseClient {
         }
         guard !email.isEmpty else { throw RegisterError.message("邮箱地址为空") }
 
-        emit("[2] 打开首页 + restart")
-        try await openHome()
+        emit("[2] 打开首页（预热，失败不阻断）")
+        do { try await openHome(); emit("    首页预热 OK") }
+        catch { emit("    首页预热跳过（不影响注册）") }
+
+        emit("[2b] restart 取 csrf")
         let csrf = try await restart()
         emit("    csrf 长度 = \(csrf.count)  tos = \(tosVersion)")
 
