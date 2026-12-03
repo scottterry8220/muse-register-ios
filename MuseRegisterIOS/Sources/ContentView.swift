@@ -110,6 +110,8 @@ struct ContentView: View {
     @StateObject private var model = AppModel()
     @State private var mailURL = "https://chat-tempmail.com/en/mail"
     @State private var mailRefresh = 0
+    @State private var proxyURL = "https://shifter.io/cn/web-proxy"
+    @State private var proxyRefresh = 0
 
     var body: some View {
         TabView {
@@ -117,6 +119,8 @@ struct ContentView: View {
                 .tabItem { Label("注册", systemImage: "bolt.fill") }
             mailView
                 .tabItem { Label("邮箱", systemImage: "envelope.fill") }
+            proxyView
+                .tabItem { Label("代理", systemImage: "globe") }
         }
     }
 
@@ -243,6 +247,33 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .navigationTitle("TempMail 邮箱")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private var proxyView: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                HStack {
+                    TextField("网页代理地址", text: $proxyURL)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        proxyRefresh += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                MailWebView(proxyURL)
+                    .id(proxyRefresh)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .navigationTitle("Web Proxy")
             .navigationBarTitleDisplayMode(.inline)
         }
     }
