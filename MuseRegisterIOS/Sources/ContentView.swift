@@ -5,13 +5,40 @@ struct SavedConfig: Codable {
     var proxy = ""
     var domain = ""
     var reuseMailboxID = ""
-    var inviteCode = ""
+    var inviteCode = "UWO35X"
     var senderContains = ""
     var subjectContains = ""
     var otpTimeout = 180
     var firstName = "三郎"
     var lastName = "近藤"
     var dateOfBirth = ""
+    var region = "Japan"
+    var autoRetry = 3
+
+    enum CodingKeys: String, CodingKey {
+        case apiKey, proxy, domain, reuseMailboxID, inviteCode, senderContains
+        case subjectContains, otpTimeout, firstName, lastName, dateOfBirth
+        case region, autoRetry
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+        proxy = try c.decodeIfPresent(String.self, forKey: .proxy) ?? ""
+        domain = try c.decodeIfPresent(String.self, forKey: .domain) ?? ""
+        reuseMailboxID = try c.decodeIfPresent(String.self, forKey: .reuseMailboxID) ?? ""
+        inviteCode = try c.decodeIfPresent(String.self, forKey: .inviteCode) ?? "UWO35X"
+        senderContains = try c.decodeIfPresent(String.self, forKey: .senderContains) ?? ""
+        subjectContains = try c.decodeIfPresent(String.self, forKey: .subjectContains) ?? ""
+        otpTimeout = try c.decodeIfPresent(Int.self, forKey: .otpTimeout) ?? 180
+        firstName = try c.decodeIfPresent(String.self, forKey: .firstName) ?? "三郎"
+        lastName = try c.decodeIfPresent(String.self, forKey: .lastName) ?? "近藤"
+        dateOfBirth = try c.decodeIfPresent(String.self, forKey: .dateOfBirth) ?? ""
+        region = try c.decodeIfPresent(String.self, forKey: .region) ?? "Japan"
+        autoRetry = try c.decodeIfPresent(Int.self, forKey: .autoRetry) ?? 3
+    }
 }
 
 @MainActor
@@ -22,11 +49,14 @@ final class AppModel: ObservableObject {
     @Published var result: RegisterResult?
     @Published var errorMessage = ""
 
-    private let storeKey = "muse_ios_config_v1"
+    private let storeKey = "muse_ios_config_v2"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: storeKey),
            let saved = try? JSONDecoder().decode(SavedConfig.self, from: data) {
+            cfg = saved
+        } else if let old = UserDefaults.standard.data(forKey: "muse_ios_config_v1"),
+                  let saved = try? JSONDecoder().decode(SavedConfig.self, from: old) {
             cfg = saved
         }
     }
@@ -53,12 +83,13 @@ final class AppModel: ObservableObject {
                                     reuseMailboxID: cfg.reuseMailboxID, inviteCode: cfg.inviteCode,
                                     senderContains: cfg.senderContains, subjectContains: cfg.subjectContains,
                                     otpTimeout: cfg.otpTimeout, firstName: cfg.firstName,
-                                    lastName: cfg.lastName, dateOfBirth: cfg.dateOfBirth)
+                                    lastName: cfg.lastName, dateOfBirth: cfg.dateOfBirth,
+                                    region: cfg.region, autoRetry: cfg.autoRetry)
 
         Task { [weak self] in
             guard let self = self else { return }
             do {
-                let client = MuseClient(proxy: config.proxy)
+                let client = MuseClient(proxy: config.proxy, region: config.region)
                 let res = try await client.run(config: config) { line in
                     Task { @MainActor [weak self] in self?.appendLog(line) }
                 }
@@ -77,11 +108,22 @@ final class AppModel: ObservableObject {
 @MainActor
 struct ContentView: View {
     @StateObject private var model = AppModel()
+    @State private var mailURL = "https://chat-tempmail.com/en/mail"
+    @State private var mailRefresh = 0
 
     var body: some View {
+        TabView {
+            homeView
+                .tabItem { Label("注册", systemImage: "bolt.fill") }
+            mailView
+                .tabItem { Label("邮箱", systemImage: "envelope.fill") }
+        }
+    }
+
+    private var homeView: some View {
         NavigationView {
             Form {
-                Section("一键注册") {
+                Section("一键注册（按教程自动完成）") {
                     Button(action: { model.start() }) {
                         HStack {
                             Spacer()
@@ -98,6 +140,8 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.running)
+                    Text("教程流程：日本区 → 填邮箱收验证码 → 填资料 → 报错就自动换新邮箱重来 → 兑换邀请码")
+                        .font(.caption).foregroundColor(.secondary)
                 }
 
                 Section("凭证与节点") {
@@ -112,11 +156,21 @@ struct ContentView: View {
                         .textInputAutocapitalization(.never)
                 }
 
+                Section("教程选项") {
+                    Picker("出口地区", selection: $model.cfg.region) {
+                        Text("Japan（教程要求）").tag("Japan")
+                        Text("Global").tag("Global")
+                    }
+                    Stepper("失败自动重试 \(model.cfg.autoRetry) 次", value: $model.cfg.autoRetry, in: 1...10)
+                    Text("教程做法：填完资料报错就换邮箱重来。这里自动执行，重试时强制新建邮箱和新会话。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+
                 Section("账号信息") {
                     TextField("名 (first_name)", text: $model.cfg.firstName)
                     TextField("姓 (last_name)", text: $model.cfg.lastName)
                     TextField("生日 YYYY-MM-DD（留空随机生成）", text: $model.cfg.dateOfBirth)
-                    TextField("邀请码（留空不兑换）", text: $model.cfg.inviteCode)
+                    TextField("邀请码（教程码 UWO35X）", text: $model.cfg.inviteCode)
                         .textInputAutocapitalization(.never)
                 }
 
@@ -137,6 +191,7 @@ struct ContentView: View {
                         LabelValue("兑换结果", r.redeem)
                         if !r.myCode.isEmpty { LabelValue("自己的邀请码", r.myCode) }
                         LabelValue("hatch_sess 长度", "\(r.sessionLength)")
+                        LabelValue("用了几轮", "\(r.rounds)")
                     }
                 }
 
@@ -162,6 +217,33 @@ struct ContentView: View {
             }
             .navigationTitle("Muse 注册")
             .onDisappear { model.save() }
+        }
+    }
+
+    private var mailView: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                HStack {
+                    TextField("邮箱网页地址", text: $mailURL)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        mailRefresh += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                MailWebView(mailURL)
+                    .id(mailRefresh)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .navigationTitle("TempMail 邮箱")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
