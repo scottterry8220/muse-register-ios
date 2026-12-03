@@ -81,7 +81,7 @@ final class TempMail {
         var name = ""
         for _ in 0..<10 { name.append(alphabet.randomElement()!) }
         let data = try await req("POST", "/api/emails/generate",
-                                 ["name": name, "expiryTime": expiry, "domain": dom])
+                                 body: ["name": name, "expiryTime": expiry, "domain": dom])
         let box = try JSONDecoder().decode(CreatedMailbox.self, from: data)
         guard box.email != nil else { throw TempMailError.invalid }
         return box
