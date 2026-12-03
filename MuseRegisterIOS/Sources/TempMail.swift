@@ -34,12 +34,21 @@ enum TempMailError: Error, CustomStringConvertible {
     case status(Int, String)
     case invalid
     case timeout(Int)
+    case rateLimited(reset: String, limit: Int)
     var description: String {
         switch self {
         case .status(let s, let t): return "HTTP \(s): \(t)"
         case .invalid: return "响应格式异常"
         case .timeout(let s): return "等待验证码超时(\(s)s)"
+        case .rateLimited(let reset, let limit):
+            return "邮箱 API 今日配额已用完（\(limit) 次/天），重置时间：\(reset)（北京时间）。\n到 chat-tempmail.com 注册/登录后台换一个新 API Key 填进 App 可立刻继续；或等到重置时间后再点一键注册。"
         }
+    }
+
+    /// 配额耗尽是 API Key 级别的全局限流，换邮箱/换会话都无效，必须立即停止重试。
+    var isQuotaExhausted: Bool {
+        if case .rateLimited = self { return true }
+        return false
     }
 }
 
@@ -62,8 +71,39 @@ final class TempMail {
             payload = String(data: data, encoding: .utf8) ?? "{}"
         }
         let r = try await client.request(method, base + path, headers: headers, body: payload)
+        if r.status == 429 {
+            let (resetUTC, limit) = Self.parseQuota(r.text)
+            throw TempMailError.rateLimited(reset: Self.beijingTime(resetUTC), limit: limit)
+        }
         guard r.status < 400 else { throw TempMailError.status(r.status, String(r.text.prefix(160))) }
         return Data(r.text.utf8)
+    }
+
+    /// 解析 chat-tempmail 的 429 配额响应：
+    /// {"errorCode":"api.errors.apiKey.rateLimitExceeded","remaining":0,
+    ///  "resetTime":"2026-12-04T00:00:00.000Z","totalLimit":50}
+    static func parseQuota(_ text: String) -> (String, Int) {
+        guard let d = text.data(using: .utf8),
+              let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
+            return ("未返回重置时间", 0)
+        }
+        let reset = o["resetTime"] as? String ?? "未返回重置时间"
+        let limit = (o["totalLimit"] as? Int) ?? (o["totalLimit"] as? NSNumber)?.intValue ?? 0
+        return (reset, limit)
+    }
+
+    /// ISO8601 UTC → 北京时间字符串 yyyy-MM-dd HH:mm:ss
+    static func beijingTime(_ utc: String) -> String {
+        guard !utc.isEmpty, utc != "未返回重置时间" else { return utc }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = iso.date(from: utc) ?? ISO8601DateFormatter().date(from: utc)
+        guard let d = date else { return utc + " (UTC)" }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        fmt.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        fmt.locale = Locale(identifier: "zh_CN")
+        return fmt.string(from: d)
     }
 
     func domains() async throws -> [String] {

@@ -228,6 +228,10 @@ final class MuseClient {
             } catch {
                 lastError = error
                 emit("    本轮失败: \(String(describing: error))")
+                if let te = error as? TempMailError, te.isQuotaExhausted {
+                    emit("    邮箱 API 配额是密钥级限流，换邮箱/换节点无效，立即停止重试")
+                    throw error
+                }
                 if attempt < attempts {
                     emit("    按教程：换邮箱 + 新会话重试")
                     try await Task.sleep(nanoseconds: 2_000_000_000)
