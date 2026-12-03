@@ -20,7 +20,7 @@ final class HTTPClient {
     private let session: URLSession
     private let baseHeaders: [String: String]
 
-    init(proxy: String = "", timeout: Double = 30, extraHeaders: [String: String] = [:]) {
+    init(proxy: String = "", timeout: Double = 20, extraHeaders: [String: String] = [:]) {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
@@ -92,7 +92,7 @@ final class HTTPClient {
         if let b = body { req.httpBody = Data(b.utf8) }
 
         var lastError: Error?
-        for attempt in 0..<4 {
+        for attempt in 0..<3 {
             do {
                 let (data, response) = try await session.data(for: req)
                 guard let http = response as? HTTPURLResponse else {
@@ -107,12 +107,27 @@ final class HTTPClient {
                                 headers: hs)
             } catch {
                 lastError = error
-                if attempt < 3 {
-                    try? await Task.sleep(nanoseconds: UInt64((6 + attempt * 6)) * 1_000_000_000)
+                if attempt < 2 {
+                    try? await Task.sleep(nanoseconds: UInt64(2 + attempt * 2) * 1_000_000_000)
                 }
             }
         }
         throw lastError ?? HTTPError.message("请求失败: \(urlString)")
+    }
+
+    /// 尽力而为的单次请求：不重试、短超时，用于首页预热这类非必需步骤。
+    func getOnce(_ url: String, headers: [String: String]? = nil, timeout: Double = 6) async throws -> HTTPResp {
+        guard let url = URL(string: url) else { throw HTTPError.message("URL 无效: \(url)") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.timeoutInterval = timeout
+        var all = baseHeaders
+        if let h = headers { for (k, v) in h { all[k] = v } }
+        for (k, v) in all { req.setValue(v, forHTTPHeaderField: k) }
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw HTTPError.message("非 HTTP 响应") }
+        return HTTPResp(status: http.statusCode, text: String(data: data, encoding: .utf8) ?? "", headers: [:])
     }
 
     func get(_ url: String, headers: [String: String]? = nil) async throws -> HTTPResp {
