@@ -27,22 +27,13 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.museregister
         DISPLAY_NAME: Muse Register
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Info.plist
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
         ENTITLEMENTS_REQUIRED: NO
-    infoPlist:
-      CFBundleDisplayName: Muse Register
-      CFBundleIdentifier: com.local.museregister
-      CFBundleVersion: "1"
-      CFBundleShortVersionString: "1.0.0"
-      LSRequiresIPhoneOS: true
-      UILaunchScreen: {}
-      UISupportedInterfaceOrientations:
-        - UIInterfaceOrientationPortrait
-      NSAppTransportSecurity:
-        NSAllowsArbitraryLoads: true
+        ENABLE_BITCODE: NO
 schemes:
   MuseRegisterIOS:
     build:
