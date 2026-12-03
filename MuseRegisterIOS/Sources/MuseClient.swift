@@ -48,6 +48,8 @@ final class MuseClient {
     private var csrf: String?
     private var tosVersion: String
     private var accountID: String?
+    private var waterfallID = UUID().uuidString
+    private var passwordEncryption: [String: Any]?
 
     private var lang: String { region == "Japan" ? "ja" : "en" }
 
@@ -77,7 +79,7 @@ final class MuseClient {
         var h = hJSON
         if let csrf = csrf {
             h["X-Hatch-CSRF-Token"] = csrf
-            h["X-Hatch-Waterfall-Id"] = UUID().uuidString
+            h["X-Hatch-Waterfall-Id"] = waterfallID
             h["X-Hatch-Caa-Reg-Entry-Point"] = "login_home"
         }
         return h
@@ -116,30 +118,46 @@ final class MuseClient {
         guard [200, 201].contains(r.status) else { throw RegisterError.step("send-otp", r.status, r.text) }
     }
 
-    func confirmOTP(_ code: String) async throws {
+    func confirmOTP(_ code: String) async throws -> String {
         let r = try await client.post(base + "/api/auth/native/confirm-otp", headers: authHeaders(),
                                       jsonBody: ["otp_code": code, "remember_device": true,
                                                  "supports_muse_link_transparency": true])
         guard r.status == 200 else { throw RegisterError.step("confirm-otp", r.status, r.text) }
+        if let tos = (json(r)["tos"] as? [String: Any])?["content_version"] as? String, !tos.isEmpty {
+            return tos
+        }
+        return tosVersion
     }
 
-    func registerCompletion(dob: String, first: String, last: String) async throws -> String {
-        let body: [String: Any] = [
-            "date_of_birth": dob,
-            "first_name": first,
-            "last_name": last,
-            "tos_content_version": tosVersion,
-            "remember_device": true
-        ]
-        let r = try await client.post(base + "/api/auth/native/register-completion", headers: authHeaders(), jsonBody: body)
-        guard r.status == 200 else { throw RegisterError.step("register-completion", r.status, r.text) }
-        let d = json(r)
-        if let meta = d["auth_meta_session"] as? [String: Any], let id = meta["frl_account_id"] as? String {
-            accountID = id
-        } else if let id = d["account_id"] as? String {
-            accountID = id
+    func registerCompletion(dob: String, first: String, last: String, tos: String,
+                            emit: @escaping (String) -> Void) async throws -> String {
+        var candidates = [tos]
+        if tosVersion != tos { candidates.append(tosVersion) }
+        var lastResp: HTTPResp?
+        for (idx, version) in candidates.enumerated() {
+            let body: [String: Any] = [
+                "date_of_birth": dob,
+                "first_name": first,
+                "last_name": last,
+                "tos_content_version": version,
+                "remember_device": true
+            ]
+            let r = try await client.post(base + "/api/auth/native/register-completion", headers: authHeaders(), jsonBody: body)
+            if r.status == 200 {
+                let d = json(r)
+                if let meta = d["auth_meta_session"] as? [String: Any], let id = meta["frl_account_id"] as? String {
+                    accountID = id
+                } else if let id = d["account_id"] as? String {
+                    accountID = id
+                }
+                return accountID ?? ""
+            }
+            lastResp = r
+            emit("    [6a] tos 候选 \(idx + 1)/\(candidates.count) \(r.status): \(String(r.text.prefix(160)))")
+            if idx < candidates.count - 1 { try await Task.sleep(nanoseconds: 1_000_000_000) }
         }
-        return accountID ?? ""
+        let r = lastResp ?? HTTPResp(status: 0, text: "", headers: [:])
+        throw RegisterError.step("register-completion", r.status, r.text)
     }
 
     func acceptTOS() async throws {
@@ -209,7 +227,7 @@ final class MuseClient {
                 return res
             } catch {
                 lastError = error
-                emit("    本轮失败: \(error.localizedDescription)")
+                emit("    本轮失败: \(String(describing: error))")
                 if attempt < attempts {
                     emit("    按教程：换邮箱 + 新会话重试")
                     try await Task.sleep(nanoseconds: 2_000_000_000)
@@ -275,7 +293,8 @@ final class MuseClient {
         await funnel.otpTyped()
 
         emit("[5] 校验验证码")
-        try await confirmOTP(otp)
+        let confirmTos = try await confirmOTP(otp)
+        emit("    confirm tos = \(confirmTos)")
 
         let last = config.lastName.isEmpty ? "近藤" : config.lastName
         let first = config.firstName.isEmpty ? "三郎" : config.firstName
@@ -291,8 +310,13 @@ final class MuseClient {
         await funnel.birthdayStart()
         try await Task.sleep(nanoseconds: 3_000_000_000)
         await funnel.birthdayNext()
-        let aid = try await registerCompletion(dob: dob, first: first, last: last)
-        emit("    account_id = \(aid)")
+        do {
+            let aid = try await registerCompletion(dob: dob, first: first, last: last, tos: confirmTos, emit: emit)
+            emit("    account_id = \(aid)")
+        } catch {
+            emit("    完成注册失败详情: \(String(describing: error))")
+            throw error
+        }
         await funnel.createSuccess(aid)
         await funnel.loginSuccess(aid)
 
